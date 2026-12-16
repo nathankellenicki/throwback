@@ -62,10 +62,13 @@ jobs:
       # The runner is already aarch64, so the container runs natively — no
       # cross-compilation, no zig, no glibc symbol mismatches between host
       # libudev/libdbus and the target binary.
+      #
+      # The empty Docker config makes the image pull anonymous: Docker Hub has
+      # been rejecting the runner's default login.
       - name: Build (Linux, Bullseye container)
         if: matrix.platform == 'linux'
         run: |
-          docker run --rm \
+          DOCKER_CONFIG=$(mktemp -d) docker run --rm \
             -v "$PWD":/work \
             -w /work \
             -e CARGO_HOME=/work/.cargo \
