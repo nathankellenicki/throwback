@@ -49,6 +49,8 @@ pub enum DeviceError {
     Protocol(String),
     #[error("{0}")]
     NotFlashable(String),
+    #[error("{0}")]
+    Verify(String),
 }
 
 /// Check if a chunk looks like GBA open bus (sequential u16 from 0).
@@ -108,6 +110,7 @@ pub trait CartridgeDevice {
         progress: &dyn Fn(u32),
     ) -> Result<(), DeviceError>;
 
+    /// Flash a ROM, then read it back to check it.
     fn write_rom(
         &mut self,
         data: &[u8],

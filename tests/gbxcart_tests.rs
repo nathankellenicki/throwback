@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use gbxcart_sim::*;
 use throwback::cartridge::{self, CartridgeType};
+use throwback::verify::{check_save, save_is_checkable};
 use throwback::device::gbxcart::{GbxCart, Transport};
 use throwback::device::{CartridgeDevice, ChipType, DeviceError};
 
@@ -524,4 +525,48 @@ fn device_error_ack_maps_to_protocol_error() {
     dev.transport_mut().fail_next_ack = true;
     let result = dev.write_save(ChipType::Unknown, 0, &pattern(0x2000, 1), &|_| {});
     assert!(matches!(result, Err(DeviceError::Protocol(_))));
+}
+
+// --- Read-back checks after a save write ---------------------------------------
+
+#[test]
+fn save_check_ignores_the_half_bytes_mbc2_does_not_store() {
+    let rom = make_gb_rom(0x06, 0x02, 0x00, "MBC2CHECK");
+    let mut dev = dmg_device(SimMbc::Mbc2, rom, 0x200);
+    let sig = dev.read_cartridge_info().unwrap();
+    let info = cartridge::CartridgeInfo::from_bytes(&sig);
+    assert!(info.is_mbc2());
+
+    let mut data = pattern(0x800, 3);
+    dev.write_save(ChipType::Unknown, info.rom_size, &data, &|_| {}).unwrap();
+    let mut check = |data: &[u8]| {
+        check_save(&mut dev, ChipType::Unknown, info.rom_size, info.ram_size, data, info.is_mbc2())
+    };
+    check(&data).unwrap();
+    data[5] ^= 0x01; // a bit that is stored
+    assert!(check(&data).is_err());
+}
+
+#[test]
+fn save_check_handles_both_eeprom_sizes() {
+    for (size, code) in [(512usize, "BEPA"), (8192, "BEPB")] {
+        let rom = make_gba_rom("EEPCHECK", code, b"EEPROM_V124", 1 << 20);
+        let mut dev = agb_device(rom, SimAgbSave::Eeprom { size, data: vec![0xFF; size] });
+        dev.read_cartridge_info().unwrap();
+
+        // Cartridges report EEPROM as 8 KB whichever chip they have.
+        assert!(save_is_checkable(ChipType::Eeprom, 8192, size));
+        let mut data = pattern(size, 21);
+        dev.write_save(ChipType::Eeprom, 0, &data, &|_| {}).unwrap();
+        check_save(&mut dev, ChipType::Eeprom, 0, 8192, &data, false).unwrap();
+        data[size - 1] ^= 1;
+        assert!(check_save(&mut dev, ChipType::Eeprom, 0, 8192, &data, false).is_err());
+    }
+}
+
+#[test]
+fn saves_that_do_not_fit_are_not_checked() {
+    assert!(save_is_checkable(ChipType::Unknown, 8192, 8192));
+    assert!(!save_is_checkable(ChipType::Unknown, 8192, 512));
+    assert!(!save_is_checkable(ChipType::Flash, 128 * 1024, 64 * 1024));
 }

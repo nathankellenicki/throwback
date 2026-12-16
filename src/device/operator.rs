@@ -7,6 +7,8 @@
 use std::io::{Read, Write};
 use std::time::Duration;
 
+use crate::verify::check_written;
+
 use super::{
     build_command, is_open_bus, CartridgeDevice, ChipType, DeviceError, DeviceKind, PACKET_SIZE,
 };
@@ -41,6 +43,9 @@ const RTC_PAYLOAD_LEN: usize = 40;
 /// the first/second bank (LoROM 0x7FC0, HiROM 0xFFC0).
 const GB_HEADER_READ: u32 = 0x4000; // one 16 KB bank
 const SNES_HEADER_READ: u32 = 0x10000; // 64 KB — covers LoROM and HiROM
+
+/// Smallest Game Boy ROM.
+const MIN_ROM: u32 = 32 * 1024;
 
 /// The serial port as this backend uses it. Implemented by the real port, and by a
 /// simulated Operator in tests.
@@ -450,7 +455,16 @@ impl CartridgeDevice for Operator {
         if !self.is_gb() {
             return Err(DeviceError::Unsupported("Writing ROMs is not supported on the SN Operator"));
         }
-        self.link.write_game(data, save_size, progress, erase_progress)
+        self.link.write_game(data, save_size, progress, erase_progress)?;
+
+        erase_progress("Verifying...");
+        // Reads are sized in powers of two, like the cartridges themselves.
+        let size = (data.len() as u32).next_power_of_two().max(MIN_ROM);
+        check_written(data, 0xFF, || {
+            // The cartridge has a new header, so have the device read it first.
+            self.link.read_signature()?;
+            self.link.stream_read(CMD_READ_GAME, ChipType::Unknown, size, save_size, size, false, &|_| {})
+        })
     }
 
     fn detect_flashcart(&mut self) -> Result<[u8; 64], DeviceError> {

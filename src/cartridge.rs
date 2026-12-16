@@ -218,6 +218,11 @@ impl CartridgeInfo {
         matches!(self.mbc_type, 0x0F | 0x10)
     }
 
+    /// Whether the GB cartridge has an MBC2, whose save RAM only stores half-bytes.
+    pub fn is_mbc2(&self) -> bool {
+        self.cart_type == CartridgeType::GB && matches!(self.mbc_type, 0x05 | 0x06)
+    }
+
     /// Format the header checksum with a validity verdict when we've been able to
     /// recompute it from the header bytes (GB/GBA).
     fn checksum_line(&self) -> String {

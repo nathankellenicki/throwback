@@ -96,7 +96,7 @@ throwback read-save crystal.sav
 throwback write-save crystal.sav
 ```
 
-A save backed up here works in an emulator, and a save from an emulator works here. `write-save` replaces the save on the cart. It asks you to confirm first. Pass `-y` to skip, and keep the original somewhere safe.
+A save backed up here works in an emulator, and a save from an emulator works here. `write-save` replaces the save on the cart. It asks you to confirm first. Pass `-y` to skip, and keep the original somewhere safe. When it finishes, Throwback reads the save back and checks it against the file.
 
 For a cart with a clock (the MBC3 games like Pokémon Gold, Silver, and Crystal), `read-save` stores the clock in the save file, and `write-save` sets it back on the cart. This matches how emulators handle these saves. Pass `--no-rtc` to leave the clock out of a backup, or to restore the save without changing the cart's clock.
 
@@ -181,7 +181,9 @@ Write a ROM to a flash cart.
 throwback write-rom homebrew.gbc
 ```
 
-This erases the cart and writes the new ROM, so it only works on a flashable cart. Throwback checks the cart first and refuses to touch a retail game. Pass `--force` to write anyway. It asks you to confirm before erasing. Pass `-y` to skip. Hand it the file as-is.
+This erases the cart and writes the new ROM, so it only works on a flashable cart. Throwback checks the cart first and refuses to touch a retail game. Pass `--force` to write anyway. It asks you to confirm before erasing. Pass `-y` to skip. Hand it the file as-is. Throwback reads the ROM back afterwards to check it.
+
+The SN Operator can't write ROMs yet.
 
 On a Nintendo Power GB Memory cart, `write-rom` writes one game and the cart boots straight into it, with no menu. For a menu of several games, use `write-gb-memory`.
 
@@ -250,4 +252,5 @@ When the result goes to the cartridge, Throwback flashes it once you confirm. Pa
 
 - Clean the contacts. A dirty cartridge reads back corrupt data, and `info` can report an empty slot with a cart inserted.
 - Writing a save or a ROM cannot be undone. Back up first.
+- If a write fails its check, clean the contacts, reseat the cart, and write it again.
 - A few carts read back data that doesn't match the canonical database dumps. This is the hardware, not Throwback. The official software reads them the same way.

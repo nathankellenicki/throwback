@@ -11,6 +11,7 @@ use throwback::device::{self, CartridgeDevice, ChipType};
 use throwback::gbmemory;
 use throwback::patch::{self, Patch};
 use throwback::upgrade::{self, Identity, Upgrade};
+use throwback::verify;
 
 const GBA_MAX_ROM: u32 = 32 * 1024 * 1024; // 32 MB
 
@@ -257,6 +258,32 @@ fn find_gba_save(device: &mut dyn CartridgeDevice, info: &CartridgeInfo) -> GbaS
         eprintln!("Could not detect save type for this GBA cartridge.");
         process::exit(1);
     })
+}
+
+/// Write a save, then read it back to check it. `save_size` is the cartridge's own.
+fn write_save_checked(
+    device: &mut dyn CartridgeDevice,
+    info: &CartridgeInfo,
+    chip: ChipType,
+    rom_size: u32,
+    save_size: u32,
+    data: &[u8],
+) {
+    let total = data.len() as u32;
+    let result = device
+        .write_save(chip, rom_size, data, &|cur| print_progress("Writing", cur, total))
+        .and_then(|()| {
+            if !verify::save_is_checkable(chip, save_size, data.len()) {
+                eprintln!("The file doesn't fit the cartridge's save, so the write wasn't checked.");
+                return Ok(());
+            }
+            eprintln!("Verifying...");
+            verify::check_save(device, chip, rom_size, save_size, data, info.is_mbc2())
+        });
+    if let Err(e) = result {
+        eprintln!("\nError: {e}");
+        process::exit(1);
+    }
 }
 
 fn print_progress(label: &str, current: u32, total: u32) {
@@ -1146,6 +1173,10 @@ fn write_gb_memory_saves(device: &mut dyn CartridgeDevice, input: &Path, yes: bo
 
     device
         .write_gb_memory_sram(&sram, &|cur| print_progress("Writing SRAM", cur, 128 * 1024))
+        .and_then(|()| {
+            eprintln!("Verifying...");
+            verify::check_written(&sram, 0xFF, || device.read_gb_memory_sram(&|_| {}))
+        })
         .unwrap_or_else(|e| {
             eprintln!("\nError: {e}");
             process::exit(1);
@@ -1639,12 +1670,8 @@ fn main() {
 
                     eprintln!("Writing save ({})...", format_size(sram.len() as u32));
 
-                    if let Err(e) = device.write_save(ChipType::Unknown, info.rom_size, sram, &|cur| {
-                        print_progress("Writing", cur, sram.len() as u32);
-                    }) {
-                        eprintln!("\nError: {e}");
-                        process::exit(1);
-                    }
+                    let (rom_size, ram_size) = (info.rom_size, info.ram_size);
+                    write_save_checked(device.as_mut(), &info, ChipType::Unknown, rom_size, ram_size, sram);
                     eprintln!("Save written.");
 
                     // Restore a bundled clock if present and the cart can hold one.
@@ -1682,15 +1709,8 @@ fn main() {
                     eprintln!("Detected save: {:?}, {}", chip, format_size(save_size));
                     eprintln!("Writing save ({})...", format_size(data.len() as u32));
 
-                    match device.write_save(chip, rom_size, &data, &|cur| {
-                        print_progress("Writing", cur, data.len() as u32);
-                    }) {
-                        Ok(()) => eprintln!("Save written."),
-                        Err(e) => {
-                            eprintln!("\nError: {e}");
-                            process::exit(1);
-                        }
-                    }
+                    write_save_checked(device.as_mut(), &info, chip, rom_size, save_size, &data);
+                    eprintln!("Save written.");
                 }
                 CartridgeType::SNES => {
                     // SRAM size comes from the header, not the signature.
@@ -1721,15 +1741,9 @@ fn main() {
 
                     eprintln!("Writing save ({})...", format_size(data.len() as u32));
 
-                    match device.write_save(header.save_chip, header.rom_size, &data, &|cur| {
-                        print_progress("Writing", cur, data.len() as u32);
-                    }) {
-                        Ok(()) => eprintln!("Save written."),
-                        Err(e) => {
-                            eprintln!("\nError: {e}");
-                            process::exit(1);
-                        }
-                    }
+                    let (chip, rom_size) = (header.save_chip, header.rom_size);
+                    write_save_checked(device.as_mut(), &info, chip, rom_size, header.ram_size, &data);
+                    eprintln!("Save written.");
                 }
             }
         }
@@ -2029,16 +2043,9 @@ fn main() {
                         eprintln!("Aborted.");
                         process::exit(1);
                     }
-                    let rom_size = h.info.rom_size;
+                    let (rom_size, ram_size) = (h.info.rom_size, h.info.ram_size);
                     eprintln!("Writing camera save ({})...", format_size(save.len() as u32));
-                    h.device
-                        .write_save(ChipType::Unknown, rom_size, &save, &|cur| {
-                            print_progress("Writing", cur, save.len() as u32)
-                        })
-                        .unwrap_or_else(|e| {
-                            eprintln!("\nError: {e}");
-                            process::exit(1);
-                        });
+                    write_save_checked(h.device.as_mut(), &h.info, ChipType::Unknown, rom_size, ram_size, &save);
                     eprintln!("Injected {} into slot {slot} on the camera.", image.display());
                 }
             }

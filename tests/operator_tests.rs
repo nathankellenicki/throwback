@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use throwback::device::operator::{Operator, OperatorPort};
 use throwback::device::{operator_kind, CartridgeDevice, ChipType, DeviceError, DeviceKind};
+use throwback::verify::check_save;
 
 const MB: usize = 1024 * 1024;
 
@@ -23,8 +24,12 @@ struct Sim {
     save: Vec<u8>,
     out: VecDeque<u8>,
     input: Vec<u8>,
-    /// Bytes still expected for a save write.
-    upload: Option<usize>,
+    /// Command and bytes still expected for a save or ROM write.
+    upload: Option<(u8, usize)>,
+    /// Flip a byte in this many of the next ROM or save reads.
+    bad_reads: usize,
+    /// A byte that stays 0x00 whatever is written to it.
+    dead_byte: Option<usize>,
     withhold_done: bool,
     /// Commands to miss, as the device does after a transfer was cut off.
     miss: usize,
@@ -47,13 +52,28 @@ impl Sim {
         self.frame(1, command);
     }
 
+    fn spoil(&mut self, data: &mut [u8]) {
+        if self.bad_reads > 0 {
+            self.bad_reads -= 1;
+            data[100] ^= 0xFF;
+        }
+    }
+
     fn packet(&mut self, p: &[u8]) {
-        if let Some(left) = self.upload {
+        if let Some((command, left)) = self.upload {
             let n = left.min(p.len());
-            self.save.extend(&p[..n]);
-            self.upload = Some(left - n).filter(|&l| l > 0);
-            if self.upload.is_none() && !self.withhold_done {
-                self.frame(1, 0x03);
+            let memory = if command == 0x01 { &mut self.rom } else { &mut self.save };
+            memory.extend(&p[..n]);
+            if left > n {
+                self.upload = Some((command, left - n));
+                return;
+            }
+            if let Some(byte) = self.dead_byte {
+                memory[byte] = 0;
+            }
+            self.upload = None;
+            if !self.withhold_done {
+                self.frame(1, command);
             }
             return;
         }
@@ -82,22 +102,38 @@ impl Sim {
         match p[0] {
             0x00 => {
                 // Past the end of the cartridge the bus reads as a counter.
-                let rom: Vec<u8> = (0..word(2))
+                let mut rom: Vec<u8> = (0..word(2))
                     .map(|i| {
                         let open_bus = ((i / 2) as u16).to_le_bytes()[i % 2];
                         self.rom.get(i).copied().unwrap_or(open_bus)
                     })
                     .collect();
+                self.spoil(&mut rom);
                 self.reply(0x00, &rom);
             }
             0x02 => {
-                let save = self.save[..word(6)].to_vec();
+                let mut save = self.save[..word(6)].to_vec();
+                self.spoil(&mut save);
                 self.reply(0x02, &save);
             }
             0x03 => {
                 self.save.clear();
-                self.upload = Some(word(6));
+                self.upload = Some((0x03, word(6)));
                 self.frame(0, 0x03);
+            }
+            0x15 => {
+                let mut block = [0u8; 512];
+                block[0] = 0x21;
+                self.reply(0x15, &block);
+            }
+            0x01 => {
+                self.rom.clear();
+                self.upload = Some((0x01, word(2)));
+                self.frame(0, 0x01);
+                for _ in 0..3 {
+                    self.out.extend([0xEE; 64]); // erase progress
+                }
+                self.out.extend([0u8; 64]); // erase finished
             }
             0x04 => {
                 let mut block = [0u8; 512];
@@ -244,6 +280,47 @@ fn unconfirmed_save_write_is_an_error() {
     sim.borrow_mut().withhold_done = true;
     let err = device.write_save(ChipType::Sram, MB as u32, &pattern(8192), &|_| {}).unwrap_err();
     assert!(err.to_string().contains("didn't confirm"), "{err}");
+}
+
+#[test]
+fn rom_write_is_read_back_and_checked() {
+    // An odd size, as homebrew can have: the check reads a whole power of two.
+    let data = pattern(40_000);
+    let write = |device: &mut Operator| device.write_rom(&data, 0, &|_| {}, &|_| {});
+
+    let (sim, mut device) = setup(DeviceKind::GbOperator, 0, 0);
+    write(&mut device).unwrap();
+    assert!(sim.borrow().rom == data);
+    assert_eq!(sim.borrow().commands.iter().filter(|&&c| c == 0x01).count(), 1);
+
+    // One bad read isn't a bad write.
+    let (sim, mut device) = setup(DeviceKind::GbOperator, 0, 0);
+    sim.borrow_mut().bad_reads = 1;
+    write(&mut device).unwrap();
+
+    // A byte that didn't take is.
+    let (sim, mut device) = setup(DeviceKind::GbOperator, 0, 0);
+    sim.borrow_mut().dead_byte = Some(0x1234);
+    let err = write(&mut device).unwrap_err();
+    assert!(matches!(err, DeviceError::Verify(_)));
+    assert!(err.to_string().contains("1 of 40000 bytes differ, the first at 0x1234"), "{err}");
+}
+
+#[test]
+fn save_write_is_read_back_and_checked() {
+    let data = pattern(8192);
+    let check = |bad_reads, dead_byte| {
+        let (sim, mut device) = setup(DeviceKind::GbOperator, 0, 0);
+        sim.borrow_mut().dead_byte = dead_byte;
+        device.write_save(ChipType::Sram, MB as u32, &data, &|_| {}).unwrap();
+        sim.borrow_mut().bad_reads = bad_reads;
+        check_save(&mut device, ChipType::Sram, MB as u32, 8192, &data, false)
+    };
+    check(0, None).unwrap();
+    check(1, None).expect("one bad read isn't a bad write");
+    assert!(matches!(check(2, None), Err(DeviceError::Verify(_))));
+    let err = check(0, Some(7)).unwrap_err().to_string();
+    assert!(err.contains("1 of 8192 bytes differ, the first at 0x7)"), "{err}");
 }
 
 #[test]
