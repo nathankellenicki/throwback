@@ -165,12 +165,12 @@ pub fn produce_upgraded_rom(
 /// Returns `Ok(())` for ROMs we can't recognize as GB (too short / not GB) — such
 /// artifacts are the providing service's responsibility to vouch for.
 fn verify_gb_rom(rom: &[u8]) -> Result<(), UpgradeError> {
-    use crate::cartridge::{gb_global_checksum, gb_header_checksum};
-    let (Some(header), Some(global)) = (gb_header_checksum(rom), gb_global_checksum(rom)) else {
+    use crate::cartridge::{gb_global_checksum_valid, gb_header_checksum};
+    let (Some(header), Some(global_ok)) = (gb_header_checksum(rom), gb_global_checksum_valid(rom))
+    else {
         return Ok(());
     };
     let header_ok = rom.get(0x14D) == Some(&header);
-    let global_ok = u16::from_be_bytes([rom[0x14E], rom[0x14F]]) == global;
     if header_ok && global_ok {
         Ok(())
     } else {

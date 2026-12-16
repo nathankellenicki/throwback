@@ -854,3 +854,19 @@ fn rtc_trailer_matches_real_crystal_save() {
     let ts = u64::from_le_bytes(trailer[40..48].try_into().unwrap());
     assert_eq!(ts, 1_461_578_587);
 }
+
+#[test]
+fn gb_global_checksum_catches_a_bad_dump() {
+    let mut rom: Vec<u8> = (0..0x20000u32).map(|i| (i * 7 + (i >> 8)) as u8).collect();
+    let sum = gb_global_checksum(&rom).unwrap();
+    rom[0x14E..0x150].copy_from_slice(&sum.to_be_bytes());
+    assert_eq!(gb_global_checksum_valid(&rom), Some(true));
+
+    // The two bytes a badly seated cartridge really misread (0xCD as 0x44, 0x83 as 0x00).
+    let mut bad = rom.clone();
+    bad[0x10801] = bad[0x10801].wrapping_sub(0xCD - 0x44);
+    bad[0x10A29] = bad[0x10A29].wrapping_sub(0x83);
+    assert_eq!(gb_global_checksum_valid(&bad), Some(false));
+
+    assert_eq!(gb_global_checksum_valid(&rom[..0x100]), None);
+}

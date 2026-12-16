@@ -81,6 +81,8 @@ throwback dump-rom zelda.gbc
 throwback dump-rom mario.sfc
 ```
 
+Game Boy dumps are checked against the checksum in the ROM. If it doesn't match, Throwback keeps the file and warns you. Clean the contacts and dump it again. Some homebrew has a wrong checksum and always shows the warning.
+
 GBA carts are trimmed to their real size. So are SNES carts that read back larger than the game (a 2.5 MB game the hardware reads as 4 MB, for example).
 
 On a Nintendo Power GB Memory cart, `dump-rom` pulls the games off it. Point it at a directory and each game is saved there as its own file. Add `--full` to save the whole cartridge instead, a 1 MB image and its map, which `write-gb-memory` restores later.

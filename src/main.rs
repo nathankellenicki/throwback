@@ -751,6 +751,15 @@ fn dump_rom_gb(device: &mut dyn CartridgeDevice, info: &CartridgeInfo, output: &
                 process::exit(1);
             });
             eprintln!("Wrote {}.", output.display());
+
+            // Only a warning: some homebrew ships with a wrong checksum.
+            if cartridge::gb_global_checksum_valid(&rom) == Some(false) {
+                eprintln!(
+                    "Warning: the ROM doesn't match its checksum, so the dump may be bad. \
+                     Clean the contacts, reseat the cartridge, and dump it again. Some \
+                     homebrew always shows this."
+                );
+            }
         }
         Err(e) => {
             eprintln!("\nError: {e}");
