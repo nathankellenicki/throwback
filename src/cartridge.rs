@@ -199,15 +199,13 @@ impl CartridgeInfo {
         match self.cart_type {
             CartridgeType::GB => format!(
                 "{}{:02X}{:04X}",
-                self.title_char.to_uppercase(),
+                printable(&[self.title_char as u8]).to_ascii_uppercase(),
                 self.header_checksum,
                 self.global_checksum,
             ),
-            CartridgeType::GBA => format!(
-                "{}{}",
-                self.title_char,
-                String::from_utf8_lossy(&self.game_code),
-            ),
+            CartridgeType::GBA => {
+                printable(&[self.title_char as u8]) + &printable(&self.game_code)
+            }
             CartridgeType::SNES => String::new(),
         }
     }
@@ -310,13 +308,16 @@ impl fmt::Display for CartridgeInfo {
             CartridgeType::GBA => {
                 // Full 4-char game code (AGB-XXXY): the signature's 3-byte code plus
                 // the destination letter, which is only known from the header.
-                write!(f, "Game Code:       {}", String::from_utf8_lossy(&self.game_code))?;
-                match &self.region_label {
-                    Some(region) => {
-                        writeln!(f, "{}", self.region as char)?;
-                        writeln!(f, "Region:          {region}")?;
-                    }
-                    None => writeln!(f)?,
+                // Homebrew often has no code at all.
+                let mut code = printable(&self.game_code);
+                if self.region_label.is_some() {
+                    code += &printable(&[self.region]);
+                }
+                if !code.is_empty() {
+                    writeln!(f, "Game Code:       {code}")?;
+                }
+                if let Some(region) = &self.region_label {
+                    writeln!(f, "Region:          {region}")?;
                 }
                 if let Some(version) = self.version {
                     writeln!(f, "Version:         {version}")?;
@@ -333,6 +334,12 @@ impl fmt::Display for CartridgeInfo {
 
         Ok(())
     }
+}
+
+/// The printable characters in `bytes`. Blank header fields are NUL bytes, which
+/// shouldn't reach the terminal.
+fn printable(bytes: &[u8]) -> String {
+    bytes.iter().filter(|b| b.is_ascii_graphic()).map(|&b| b as char).collect()
 }
 
 /// Extract the GB/GBC game title from a ROM header (bytes 0x0134..0x0143).

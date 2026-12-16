@@ -56,6 +56,33 @@ fn test_cartridge_info_gba() {
 }
 
 #[test]
+fn test_blank_title_and_game_code_print_no_control_characters() {
+    let clean = |info: &CartridgeInfo| {
+        !info.to_string().chars().any(|c| c.is_control() && c != '\n')
+    };
+
+    // Homebrew with no title.
+    let mut sig = [0u8; 64];
+    sig[2] = 0x20;
+    sig[3] = 0x01;
+    sig[0x11] = 0xB3;
+    sig[0x12] = 0xE5;
+    sig[0x13] = 0xCE;
+    let info = CartridgeInfo::from_bytes(&sig);
+    assert_eq!(info.game_id(), "B3CEE5");
+    assert!(clean(&info));
+
+    // GBA homebrew with no game code.
+    let mut sig = [0u8; 64];
+    sig[2] = 0x30;
+    sig[3] = 0x01;
+    let info = CartridgeInfo::from_bytes(&sig);
+    assert_eq!(info.game_id(), "");
+    assert!(clean(&info));
+    assert!(!info.to_string().contains("Game Code"));
+}
+
+#[test]
 fn test_cartridge_family_ignores_flag_bits() {
     // The low nibble of byte[2] flags rewritable (0x01, 0x02, 0x08) and counterfeit
     // (0x04) cartridges. A flagged GB or SNES cart used to be taken for a GBA one.
