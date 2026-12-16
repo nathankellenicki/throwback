@@ -11,12 +11,21 @@ pub enum CartridgeType {
     SNES,
 }
 
-/// Signature byte[2] cartridge-family markers reported by the Operator firmware.
+/// Signature byte[2]: the cartridge family is the high nibble. The low nibble holds
+/// flags (rewritable or counterfeit cartridge), which don't change the family.
+const SIG_FAMILY_MASK: u8 = 0xF0;
 const SIG_MARKER_GB: u8 = 0x20;
 const SIG_MARKER_SNES: u8 = 0x50;
 /// Offset in the SN Operator signature of the SNES ROM-size code (verified against
 /// a Desert Strike cartridge: signature[0x10] == header rom_size code 0x0A == 1 MB).
 const SIG_SNES_ROM_CODE: usize = 0x10;
+/// Offsets of the header and checksum checks (nonzero = passed), and of the ROM size,
+/// save size (both as powers of two) and save type the Operator works out itself.
+const SIG_HEADER_OK: usize = 0x03;
+const SIG_CHECKSUM_OK: usize = 0x04;
+const SIG_ROM_EXPONENT: usize = 0x05;
+const SIG_SAVE_EXPONENT: usize = 0x06;
+const SIG_SAVE_TYPE: usize = 0x07;
 
 impl fmt::Display for CartridgeType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -55,13 +64,59 @@ pub struct CartridgeInfo {
     pub global_checksum: u16,
     // GBA fields
     pub game_code: [u8; 3],
+    /// Fourth game-code letter. The Operator's signature leaves it out, so this is
+    /// only right once it has been read from the cartridge's header.
     pub region: u8,
+    /// Save hardware as reported by the device. `None` when it isn't reported, or
+    /// doesn't look right; then the ROM has to be scanned for it.
+    pub gba_save: Option<GbaSave>,
+}
+
+/// What a GBA save transfer needs to know about the cartridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GbaSave {
+    pub chip: ChipType,
+    pub save_size: u32,
+    pub rom_size: u32,
+}
+
+impl GbaSave {
+    /// Decode the save hardware from an Operator signature. Verified on Pokemon Ruby
+    /// (16 MB, 128 KB flash). Anything but a clean read of a known save type is
+    /// refused, because a save is written using these values.
+    fn from_signature(sig: &[u8; 64]) -> Option<Self> {
+        if sig[SIG_HEADER_OK] == 0 || sig[SIG_CHECKSUM_OK] == 0 {
+            return None;
+        }
+        let rom_size = match sig[SIG_ROM_EXPONENT] {
+            e @ 20..=25 => 1u32 << e, // 1 MB to 32 MB
+            _ => return None,
+        };
+        let (chip, save_size) = match (sig[SIG_SAVE_TYPE] >> 4, sig[SIG_SAVE_EXPONENT]) {
+            // 512 bytes or 8 KB: always read as 8 KB, see detect_eeprom_size().
+            (1, 9 | 13) => (ChipType::Eeprom, 8 * 1024),
+            (2, 15) => (ChipType::Sram, 32 * 1024),
+            (3, e @ (16 | 17)) => (ChipType::Flash, 1 << e),
+            _ => return None,
+        };
+        Some(Self { chip, save_size, rom_size })
+    }
+
+    /// Work out the save hardware from a full ROM dump.
+    pub fn from_rom(rom: &[u8]) -> Option<Self> {
+        match detect_gba_save(rom) {
+            (ChipType::Unknown, _) | (_, 0) => None,
+            (chip, save_size) => {
+                Some(Self { chip, save_size, rom_size: trim_gba_rom(rom) as u32 })
+            }
+        }
+    }
 }
 
 impl CartridgeInfo {
     pub fn from_bytes(data: &[u8; 64]) -> Self {
         let present = data[3] != 0 || data[4] != 0;
-        let cart_type = match data[2] {
+        let cart_type = match data[2] & SIG_FAMILY_MASK {
             SIG_MARKER_GB => CartridgeType::GB,
             SIG_MARKER_SNES => CartridgeType::SNES,
             // GBA reports 0x30; treat any other present marker as GBA too.
@@ -98,7 +153,7 @@ impl CartridgeInfo {
                 (rom, ram)
             }
             CartridgeType::GBA => {
-                // GBA: device doesn't report sizes, they come from database or ROM scan
+                // Sizes come from `gba_save`, or from a ROM scan.
                 (0, 0)
             }
             CartridgeType::SNES => {
@@ -133,6 +188,10 @@ impl CartridgeInfo {
             global_checksum,
             game_code,
             region,
+            gba_save: match cart_type {
+                CartridgeType::GBA => GbaSave::from_signature(data),
+                _ => None,
+            },
         }
     }
 
@@ -245,16 +304,14 @@ impl fmt::Display for CartridgeInfo {
             }
             CartridgeType::GBA => {
                 // Full 4-char game code (AGB-XXXY): the signature's 3-byte code plus
-                // the destination letter held in `region`.
-                writeln!(
-                    f,
-                    "Game Code:       {}{}",
-                    String::from_utf8_lossy(&self.game_code),
-                    self.region as char,
-                )?;
+                // the destination letter, which is only known from the header.
+                write!(f, "Game Code:       {}", String::from_utf8_lossy(&self.game_code))?;
                 match &self.region_label {
-                    Some(region) => writeln!(f, "Region:          {region}")?,
-                    None => writeln!(f, "Region:          0x{:02X}", self.region)?,
+                    Some(region) => {
+                        writeln!(f, "{}", self.region as char)?;
+                        writeln!(f, "Region:          {region}")?;
+                    }
+                    None => writeln!(f)?,
                 }
                 if let Some(version) = self.version {
                     writeln!(f, "Version:         {version}")?;

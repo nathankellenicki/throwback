@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
 use throwback::cartridge::{
-    self, CartridgeInfo, CartridgeType, detect_eeprom_size, detect_gba_save, format_size,
+    self, CartridgeInfo, CartridgeType, GbaSave, detect_eeprom_size, format_size,
     trim_gba_rom,
 };
 use throwback::device::{self, CartridgeDevice, ChipType};
@@ -235,6 +235,28 @@ fn read_cart_info(device: &mut dyn CartridgeDevice) -> CartridgeInfo {
             process::exit(1);
         }
     }
+}
+
+/// The GBA cart's save hardware: as reported by the device, or else found by dumping
+/// the ROM and scanning it.
+fn find_gba_save(device: &mut dyn CartridgeDevice, info: &CartridgeInfo) -> GbaSave {
+    if let Some(save) = info.gba_save {
+        return save;
+    }
+
+    eprintln!("Dumping ROM to detect save type...");
+    let rom = device
+        .read_rom(ChipType::Unknown, GBA_MAX_ROM, 0, &|cur| {
+            print_progress("Reading ROM", cur, GBA_MAX_ROM);
+        })
+        .unwrap_or_else(|e| {
+            eprintln!("\nError: {e}");
+            process::exit(1);
+        });
+    GbaSave::from_rom(&rom).unwrap_or_else(|| {
+        eprintln!("Could not detect save type for this GBA cartridge.");
+        process::exit(1);
+    })
 }
 
 fn print_progress(label: &str, current: u32, total: u32) {
@@ -1381,6 +1403,9 @@ fn main() {
                     if let Ok(buf) = device.read_header() {
                         info.title = cartridge::parse_gba_title(&buf);
                         info.region_label = cartridge::parse_gba_region(&buf);
+                        if let Some(&region) = buf.get(0xAF) {
+                            info.region = region;
+                        }
                         if buf.len() > 0xBD {
                             info.header_checksum = buf[0xBD];
                             info.checksum_valid =
@@ -1479,26 +1504,8 @@ fn main() {
                     eprintln!("Wrote {}.", output.display());
                 }
                 CartridgeType::GBA => {
-                    eprintln!("Dumping ROM to detect save type...");
-
-                    let rom = match device.read_rom(ChipType::Unknown, GBA_MAX_ROM, 0, &|cur| {
-                        print_progress("Reading ROM", cur, GBA_MAX_ROM);
-                    }) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            eprintln!("\nError: {e}");
-                            process::exit(1);
-                        }
-                    };
-
-                    let (chip, save_size) = detect_gba_save(&rom);
-
-                    if chip == ChipType::Unknown || save_size == 0 {
-                        eprintln!("Could not detect save type for this GBA cartridge.");
-                        process::exit(1);
-                    }
-
-                    let rom_size = trim_gba_rom(&rom) as u32;
+                    let GbaSave { chip, save_size, rom_size } =
+                        find_gba_save(device.as_mut(), &info);
                     eprintln!("Detected save: {:?}, {}", chip, format_size(save_size));
                     eprintln!("Reading save...");
 
@@ -1652,26 +1659,8 @@ fn main() {
                     }
                 }
                 CartridgeType::GBA => {
-                    eprintln!("Dumping ROM to detect save type...");
-
-                    let rom = match device.read_rom(ChipType::Unknown, GBA_MAX_ROM, 0, &|cur| {
-                        print_progress("Reading ROM", cur, GBA_MAX_ROM);
-                    }) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            eprintln!("\nError: {e}");
-                            process::exit(1);
-                        }
-                    };
-
-                    let (chip, save_size) = detect_gba_save(&rom);
-
-                    if chip == ChipType::Unknown || save_size == 0 {
-                        eprintln!("Could not detect save type for this GBA cartridge.");
-                        process::exit(1);
-                    }
-
-                    let rom_size = trim_gba_rom(&rom) as u32;
+                    let GbaSave { chip, save_size, rom_size } =
+                        find_gba_save(device.as_mut(), &info);
 
                     if data.len() != save_size as usize {
                         eprintln!(

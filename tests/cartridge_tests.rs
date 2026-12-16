@@ -56,6 +56,93 @@ fn test_cartridge_info_gba() {
 }
 
 #[test]
+fn test_cartridge_family_ignores_flag_bits() {
+    // The low nibble of byte[2] flags rewritable (0x01, 0x02, 0x08) and counterfeit
+    // (0x04) cartridges. A flagged GB or SNES cart used to be taken for a GBA one.
+    for (family, expected) in [
+        (0x20u8, CartridgeType::GB),
+        (0x30, CartridgeType::GBA),
+        (0x50, CartridgeType::SNES),
+    ] {
+        for flags in 0..=0x0Fu8 {
+            let mut sig = [0u8; 64];
+            sig[2] = family | flags;
+            sig[3] = 0x01;
+            assert_eq!(CartridgeInfo::from_bytes(&sig).cart_type, expected, "{:#04x}", sig[2]);
+        }
+    }
+}
+
+/// Real GB Operator signature (firmware 10.0.10) captured from a Pokemon Ruby cartridge.
+fn pokemon_ruby_signature() -> [u8; 64] {
+    let mut sig = [0u8; 64];
+    sig[..33].copy_from_slice(&[
+        0x0A, 0x00, 0x30, 0x01, 0x01, 0x18, 0x11, 0x31, 0x01, 0x02, 0x00, 0x00, 0x00, 0x50, 0x41,
+        0x58, 0x56, 0x30, 0x01, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x0A, 0x02,
+        0x00, 0x00, 0x01,
+    ]);
+    sig
+}
+
+#[test]
+fn test_gba_save_from_signature() {
+    let mb = 1024 * 1024;
+    let info = CartridgeInfo::from_bytes(&pokemon_ruby_signature());
+    assert_eq!(
+        info.gba_save,
+        Some(GbaSave { chip: ChipType::Flash, save_size: 128 * 1024, rom_size: 16 * mb })
+    );
+
+    let with = |changes: &[(usize, u8)]| {
+        let mut sig = pokemon_ruby_signature();
+        for &(at, value) in changes {
+            sig[at] = value;
+        }
+        CartridgeInfo::from_bytes(&sig).gba_save
+    };
+    let chip_and_size = |save: Option<GbaSave>| save.map(|s| (s.chip, s.save_size));
+    assert_eq!(chip_and_size(with(&[(6, 16)])), Some((ChipType::Flash, 64 * 1024)));
+    assert_eq!(chip_and_size(with(&[(7, 0x20), (6, 15)])), Some((ChipType::Sram, 32 * 1024)));
+    // Both EEPROM sizes are read as 8 KB and then checked for mirroring.
+    assert_eq!(chip_and_size(with(&[(7, 0x10), (6, 9)])), Some((ChipType::Eeprom, 8 * 1024)));
+    assert_eq!(chip_and_size(with(&[(7, 0x10), (6, 13)])), Some((ChipType::Eeprom, 8 * 1024)));
+
+    // Anything doubtful must fall back to scanning the ROM.
+    assert_eq!(with(&[(3, 0)]), None, "header check failed");
+    assert_eq!(with(&[(4, 0)]), None, "checksum failed");
+    assert_eq!(with(&[(5, 0)]), None, "no ROM size");
+    assert_eq!(with(&[(5, 31)]), None, "implausible ROM size");
+    assert_eq!(with(&[(6, 0)]), None, "no save size");
+    assert_eq!(with(&[(6, 15)]), None, "size doesn't fit the save type");
+    assert_eq!(with(&[(7, 0x00)]), None, "no save type");
+    assert_eq!(with(&[(7, 0x40)]), None, "unknown save type");
+    assert_eq!(with(&[(2, 0x20)]), None, "not a GBA cart");
+}
+
+#[test]
+fn test_gba_save_from_rom() {
+    let mut rom = vec![0x11u8; 1024 * 1024];
+    assert_eq!(GbaSave::from_rom(&rom), None);
+    rom[100..109].copy_from_slice(b"FLASH1M_V");
+    assert_eq!(
+        GbaSave::from_rom(&rom),
+        Some(GbaSave { chip: ChipType::Flash, save_size: 128 * 1024, rom_size: 1024 * 1024 })
+    );
+}
+
+#[test]
+fn test_gba_game_code_uses_the_header_region() {
+    // The signature has no region letter; the byte after the code is the publisher's.
+    let mut info = CartridgeInfo::from_bytes(&pokemon_ruby_signature());
+    assert!(info.to_string().contains("Game Code:       AXV\n"), "{info}");
+    assert!(!info.to_string().contains("Region"), "{info}");
+
+    info.region = b'E';
+    info.region_label = Some("USA/Europe (English) (E)".into());
+    assert!(info.to_string().contains("Game Code:       AXVE\n"), "{info}");
+}
+
+#[test]
 fn test_cartridge_not_present() {
     let sig = [0u8; 64];
     let info = CartridgeInfo::from_bytes(&sig);

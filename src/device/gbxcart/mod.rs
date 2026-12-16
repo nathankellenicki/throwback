@@ -463,7 +463,7 @@ pub fn synthesize_gb_signature(header: &[u8]) -> [u8; 64] {
 }
 
 /// Build an Operator-shaped 64-byte signature packet from a GBA cart header.
-/// Like the Operator, no ROM/save sizes are reported — callers derive them from
+/// Unlike the Operator's, it reports no ROM/save sizes — callers derive them from
 /// a max-size dump + trim.
 pub fn synthesize_gba_signature(header: &[u8]) -> [u8; 64] {
     let mut sig = [0u8; 64];
