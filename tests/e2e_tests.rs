@@ -4,7 +4,8 @@
 //! Run with: cargo test --test e2e_tests -- --ignored
 
 use throwback::cartridge::{parse_snes_header, CartridgeInfo, CartridgeType, SnesMapper};
-use throwback::device::{CartridgeDevice, ChipType, LegacyDevice};
+use throwback::device::operator::Operator;
+use throwback::device::{CartridgeDevice, ChipType};
 use sha2::{Digest, Sha256};
 
 const POKEMON_YELLOW_ROM_SHA256: &str =
@@ -15,8 +16,8 @@ const POKEMON_YELLOW_ROM_SHA256: &str =
 const DESERT_STRIKE_ROM_SHA256: &str =
     "793d755dd2e43ee4e36434edec2983f19545403eb848a54a14cac6f492033a52";
 
-fn open_device() -> LegacyDevice {
-    LegacyDevice::open().expect("GB Operator not found — is it plugged in with Pokemon Yellow?")
+fn open_device() -> Operator {
+    Operator::open().expect("GB Operator not found — is it plugged in with Pokemon Yellow?")
 }
 
 #[test]
@@ -60,7 +61,7 @@ fn e2e_dump_rom_matches_known_hash() {
 #[test]
 #[ignore]
 fn e2e_snes_dump_rom_matches_known_hash() {
-    // Uses the PID-dispatching factory so it picks the SN Operator's streaming path.
+    // Uses the PID-dispatching factory so it picks the SN Operator.
     let mut device =
         throwback::device::open().expect("Operator not found — is the SN Operator plugged in?");
 
