@@ -98,6 +98,13 @@ impl Sim {
             self.miss -= 1;
             return;
         }
+        if p[0] >= 0xA0 {
+            // Firmware from before the extended commands: READY, then a DONE with
+            // status 0 and request ID 0.
+            self.frame(0, p[0]);
+            self.frame(1, p[0]);
+            return;
+        }
         self.commands.push(p[0]);
         match p[0] {
             0x00 => {
@@ -238,7 +245,8 @@ fn signature_read_gives_up_after_one_retry() {
     let (sim, mut device) = setup(DeviceKind::GbOperator, 0, 0);
     sim.borrow_mut().miss = 10;
     assert!(matches!(device.read_cartridge_info(), Err(DeviceError::NoResponse)));
-    assert_eq!(sim.borrow().miss, 8);
+    // Two tries at asking the device what it is, then two at the signature.
+    assert_eq!(sim.borrow().miss, 6);
 }
 
 #[test]

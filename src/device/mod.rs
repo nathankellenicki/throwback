@@ -51,6 +51,9 @@ pub enum DeviceError {
     NotFlashable(String),
     #[error("{0}")]
     Verify(String),
+    /// An Operator carried out an extended command and reported a failure.
+    #[error("{0}")]
+    Status(operator::extended::Status),
 }
 
 /// Check if a chunk looks like GBA open bus (sequential u16 from 0).

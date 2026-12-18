@@ -4,11 +4,14 @@
 //! sends a 64-byte command, the device answers with a READY block, the payload
 //! streams with no acknowledgements, and a DONE block ends the transfer.
 
+pub mod extended;
+
 use std::io::{Read, Write};
 use std::time::Duration;
 
 use crate::verify::check_written;
 
+use self::extended::{DeviceInfo, Memory, Status};
 use super::{
     build_command, is_open_bus, CartridgeDevice, ChipType, DeviceError, DeviceKind, PACKET_SIZE,
 };
@@ -46,6 +49,11 @@ const SNES_HEADER_READ: u32 = 0x10000; // 64 KB — covers LoROM and HiROM
 
 /// Smallest Game Boy ROM.
 const MIN_ROM: u32 = 32 * 1024;
+
+/// Where a GB Operator read first looks for the end of a GBA cartridge.
+const OPEN_BUS_FROM: u32 = 1024 * 1024;
+/// How much of a block has to look like open bus.
+const OPEN_BUS_SAMPLE: usize = 256;
 
 /// The serial port as this backend uses it. Implemented by the real port, and by a
 /// simulated Operator in tests.
@@ -85,6 +93,8 @@ impl OperatorPort for SerialPort {
 /// Command framing shared by every operation.
 struct Link {
     port: Box<dyn OperatorPort>,
+    /// ID for the next extended command: 1 to 255, then round again.
+    next_id: u8,
 }
 
 impl Link {
@@ -189,9 +199,9 @@ impl Link {
 
             let len = data.len();
             if stop_at_open_bus
-                && len >= 1024 * 1024
+                && len >= OPEN_BUS_FROM as usize
                 && len.is_power_of_two()
-                && is_open_bus(&buf[..want.min(256)])
+                && is_open_bus(&buf[..want.min(OPEN_BUS_SAMPLE)])
             {
                 self.cancel()?;
                 return Ok(data);
@@ -399,6 +409,21 @@ impl Link {
 pub struct Operator {
     link: Link,
     kind: DeviceKind,
+    /// What the firmware said about itself, once asked. `Some(None)` on firmware
+    /// from before the extended commands.
+    firmware: Option<Option<DeviceInfo>>,
+}
+
+/// Whether an extended command was turned down in a way the original command may
+/// not be: the firmware lacks it, or it didn't accept what was asked. Trouble with
+/// the cartridge itself is reported as it is.
+fn turned_down(error: &DeviceError) -> bool {
+    matches!(
+        error,
+        DeviceError::Status(
+            Status::UnknownCommand | Status::Unsupported | Status::BadArgument | Status::Other(_)
+        )
+    )
 }
 
 impl Operator {
@@ -418,30 +443,102 @@ impl Operator {
 
     /// Drive an Operator over any port (used by the simulator tests).
     pub fn with_port(port: Box<dyn OperatorPort>, kind: DeviceKind) -> Self {
-        Self { link: Link { port }, kind }
+        Self { link: Link { port, next_id: 1 }, kind, firmware: None }
+    }
+
+    /// The extended commands, on firmware that has them.
+    pub fn extended(&mut self) -> extended::Extended<'_> {
+        extended::Extended { link: &mut self.link }
     }
 
     fn is_gb(&self) -> bool {
         self.kind == DeviceKind::GbOperator
     }
+
+    /// Whether the firmware has extended command `opcode`. Asks the device what it
+    /// is the first time. A device that can't say is treated as older firmware.
+    fn has(&mut self, opcode: u8) -> bool {
+        if self.firmware.is_none() {
+            let info = self.extended().detect().ok().flatten();
+            self.firmware = Some(info.filter(|info| info.protocol == extended::PROTOCOL));
+        }
+        matches!(&self.firmware, Some(Some(info)) if info.supports(opcode))
+    }
+
+    /// Read the ROM with the extended commands. With `stop_at_open_bus`, the read
+    /// ends at the first power-of-two boundary (1 MB or more) where the cartridge
+    /// has no more data: GBA carts don't always report their ROM size.
+    fn read_rom_ranges(
+        &mut self,
+        memory: Memory,
+        stop_at_open_bus: bool,
+        progress: &dyn Fn(u32),
+    ) -> Result<Vec<u8>, DeviceError> {
+        let size = memory.rom_size;
+        let mut data = Vec::with_capacity(size as usize);
+        let mut end = if stop_at_open_bus { size.min(OPEN_BUS_FROM) } else { size };
+        loop {
+            let start = data.len() as u32;
+            let part = self.extended().read_rom(memory, start, end - start, &|n| progress(start + n))?;
+            data.extend_from_slice(&part);
+            if end == size {
+                return Ok(data);
+            }
+
+            let next = self.extended().read_rom(memory, end, BLOCK_SIZE as u32, &|_| {})?;
+            if is_open_bus(&next[..OPEN_BUS_SAMPLE]) {
+                return Ok(data);
+            }
+            end = (end * 2).min(size);
+        }
+    }
 }
 
 impl CartridgeDevice for Operator {
+    // The reads below use the extended commands when the firmware has them, and the
+    // original ones when it doesn't or when it turns the request down. Both are
+    // given the same sizes.
+
     fn read_cartridge_info(&mut self) -> Result<[u8; 64], DeviceError> {
+        if self.has(extended::CMD_CART_STATUS) {
+            match self.extended().signature() {
+                Err(e) if turned_down(&e) => {}
+                result => return result,
+            }
+        }
         self.link.read_signature()
     }
 
     fn read_header(&mut self) -> Result<Vec<u8>, DeviceError> {
         let size = if self.is_gb() { GB_HEADER_READ } else { SNES_HEADER_READ };
+        if self.has(extended::CMD_ROM_READ) {
+            let memory = Memory::new(ChipType::Unknown, size, 0);
+            match self.extended().read_rom(memory, 0, size, &|_| {}) {
+                Err(e) if turned_down(&e) => {}
+                result => return result,
+            }
+        }
         self.link.stream_read(CMD_READ_GAME, ChipType::Unknown, size, 0, size, false, &|_| {})
     }
 
     fn read_rom(&mut self, chip: ChipType, rom_size: u32, save_size: u32, progress: &dyn Fn(u32)) -> Result<Vec<u8>, DeviceError> {
         let gb = self.is_gb();
+        if self.has(extended::CMD_ROM_READ) {
+            match self.read_rom_ranges(Memory::new(chip, rom_size, save_size), gb, progress) {
+                Err(e) if turned_down(&e) => {}
+                result => return result,
+            }
+        }
         self.link.stream_read(CMD_READ_GAME, chip, rom_size, save_size, rom_size, gb, progress)
     }
 
     fn read_save(&mut self, chip: ChipType, rom_size: u32, save_size: u32, progress: &dyn Fn(u32)) -> Result<Vec<u8>, DeviceError> {
+        if self.has(extended::CMD_SAVE_READ) {
+            match self.extended().read_save(Memory::new(chip, rom_size, save_size), progress) {
+                Err(e) if turned_down(&e) => {}
+                result => return result,
+            }
+        }
         // rom_size is sent so the firmware can map the cart's save memory.
         self.link.stream_read(CMD_READ_SAVE, chip, rom_size, save_size, save_size, false, progress)
     }
