@@ -238,6 +238,16 @@ fn read_cart_info(device: &mut dyn CartridgeDevice) -> CartridgeInfo {
     }
 }
 
+/// How much of a GBA cartridge to read, and how to say so: the size the device
+/// reports, or else the most a GBA ROM can be, to be trimmed afterwards.
+fn gba_read_size(info: &CartridgeInfo) -> (u32, String) {
+    if info.rom_size > 0 {
+        (info.rom_size, format_size(info.rom_size))
+    } else {
+        (GBA_MAX_ROM, format!("reading {} max, will auto-trim", format_size(GBA_MAX_ROM)))
+    }
+}
+
 /// The GBA cart's save hardware: as reported by the device, or else found by dumping
 /// the ROM and scanning it.
 fn find_gba_save(device: &mut dyn CartridgeDevice, info: &CartridgeInfo) -> GbaSave {
@@ -246,9 +256,10 @@ fn find_gba_save(device: &mut dyn CartridgeDevice, info: &CartridgeInfo) -> GbaS
     }
 
     eprintln!("Dumping ROM to detect save type...");
+    let (size, _) = gba_read_size(info);
     let rom = device
-        .read_rom(ChipType::Unknown, GBA_MAX_ROM, 0, &|cur| {
-            print_progress("Reading ROM", cur, GBA_MAX_ROM);
+        .read_rom(ChipType::Unknown, size, 0, &|cur| {
+            print_progress("Reading ROM", cur, size);
         })
         .unwrap_or_else(|e| {
             eprintln!("\nError: {e}");
@@ -521,8 +532,9 @@ fn dump_cart_rom(device: &mut dyn CartridgeDevice, info: &CartridgeInfo) -> Vec<
             read(ChipType::Unknown, info.rom_size, info.ram_size)
         }
         CartridgeType::GBA => {
-            eprintln!("Reading GBA ROM (up to {}, will auto-trim)...", format_size(GBA_MAX_ROM));
-            let rom = read(ChipType::Unknown, GBA_MAX_ROM, 0);
+            let (size, label) = gba_read_size(info);
+            eprintln!("Reading GBA ROM ({label})...");
+            let rom = read(ChipType::Unknown, size, 0);
             let n = trim_gba_rom(&rom);
             rom[..n].to_vec()
         }
@@ -795,23 +807,23 @@ fn dump_rom_gb(device: &mut dyn CartridgeDevice, info: &CartridgeInfo, output: &
     }
 }
 
-fn dump_rom_gba(device: &mut dyn CartridgeDevice, _info: &CartridgeInfo, output: &PathBuf) {
-    eprintln!(
-        "Dumping GBA ROM (reading {} max, will auto-trim)...",
-        format_size(GBA_MAX_ROM)
-    );
+fn dump_rom_gba(device: &mut dyn CartridgeDevice, info: &CartridgeInfo, output: &PathBuf) {
+    let (size, label) = gba_read_size(info);
+    eprintln!("Dumping GBA ROM ({label})...");
 
-    match device.read_rom(ChipType::Unknown, GBA_MAX_ROM, 0, &|cur| {
-        print_progress("Reading", cur, GBA_MAX_ROM);
+    match device.read_rom(ChipType::Unknown, size, 0, &|cur| {
+        print_progress("Reading", cur, size);
     }) {
         Ok(rom) => {
             let trimmed_size = trim_gba_rom(&rom);
             let trimmed = &rom[..trimmed_size];
 
-            eprintln!(
-                "Trimmed to {} (actual ROM data)",
-                format_size(trimmed_size as u32)
-            );
+            if trimmed_size < size as usize {
+                eprintln!(
+                    "Trimmed to {} (actual ROM data)",
+                    format_size(trimmed_size as u32)
+                );
+            }
 
             fs::write(output, trimmed).unwrap_or_else(|e| {
                 eprintln!("Error writing file: {e}");

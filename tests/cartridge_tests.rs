@@ -127,6 +127,22 @@ fn test_gba_save_from_signature() {
         }
         CartridgeInfo::from_bytes(&sig).gba_save
     };
+    // The ROM size is there for a dump to use, whatever the save turns out to be.
+    assert_eq!(info.rom_size, 16 * mb);
+    let rom_size = |changes: &[(usize, u8)]| {
+        let mut sig = pokemon_ruby_signature();
+        for &(at, value) in changes {
+            sig[at] = value;
+        }
+        CartridgeInfo::from_bytes(&sig).rom_size
+    };
+    assert_eq!(rom_size(&[(5, 23), (7, 0)]), 8 * mb, "known without a known save type");
+    assert_eq!(rom_size(&[(5, 25)]), 32 * mb);
+    // Not reported, or not to be trusted: the dump reads the whole address space.
+    for unknown in [[(5, 0)], [(5, 19)], [(5, 26)], [(3, 0)], [(4, 0)]] {
+        assert_eq!(rom_size(&unknown), 0, "{unknown:?}");
+    }
+
     let chip_and_size = |save: Option<GbaSave>| save.map(|s| (s.chip, s.save_size));
     assert_eq!(chip_and_size(with(&[(6, 16)])), Some((ChipType::Flash, 64 * 1024)));
     assert_eq!(chip_and_size(with(&[(7, 0x20), (6, 15)])), Some((ChipType::Sram, 32 * 1024)));

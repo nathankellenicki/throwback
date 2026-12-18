@@ -85,13 +85,7 @@ impl GbaSave {
     /// (16 MB, 128 KB flash). Anything but a clean read of a known save type is
     /// refused, because a save is written using these values.
     fn from_signature(sig: &[u8; 64]) -> Option<Self> {
-        if sig[SIG_HEADER_OK] == 0 || sig[SIG_CHECKSUM_OK] == 0 {
-            return None;
-        }
-        let rom_size = match sig[SIG_ROM_EXPONENT] {
-            e @ 20..=25 => 1u32 << e, // 1 MB to 32 MB
-            _ => return None,
-        };
+        let rom_size = gba_rom_size(sig)?;
         let (chip, save_size) = match (sig[SIG_SAVE_TYPE] >> 4, sig[SIG_SAVE_EXPONENT]) {
             // 512 bytes or 8 KB: always read as 8 KB, see detect_eeprom_size().
             (1, 9 | 13) => (ChipType::Eeprom, 8 * 1024),
@@ -110,6 +104,19 @@ impl GbaSave {
                 Some(Self { chip, save_size, rom_size: trim_gba_rom(rom) as u32 })
             }
         }
+    }
+}
+
+/// A GBA cartridge's ROM size as an Operator signature reports it: 1 MB to 32 MB,
+/// and only from a clean read of the header. Verified on Pokemon Ruby (16 MB) and
+/// Sonic Advance (8 MB).
+fn gba_rom_size(sig: &[u8; 64]) -> Option<u32> {
+    if sig[SIG_HEADER_OK] == 0 || sig[SIG_CHECKSUM_OK] == 0 {
+        return None;
+    }
+    match sig[SIG_ROM_EXPONENT] {
+        e @ 20..=25 => Some(1u32 << e),
+        _ => None,
     }
 }
 
@@ -153,8 +160,10 @@ impl CartridgeInfo {
                 (rom, ram)
             }
             CartridgeType::GBA => {
-                // Sizes come from `gba_save`, or from a ROM scan.
-                (0, 0)
+                // The ROM size is 0 when the device doesn't report one; the whole
+                // address space is read then. The save comes from `gba_save`, or
+                // from a ROM scan.
+                (gba_rom_size(data).unwrap_or(0), 0)
             }
             CartridgeType::SNES => {
                 // The SN Operator relays the SNES header's ROM-size code in the
